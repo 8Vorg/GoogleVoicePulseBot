@@ -1,111 +1,88 @@
 name: GV Keep-Alive Multi
 
 on:
-  schedule:
-    - cron: '0 23 * * 5'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  run-bot:
+  diagnostic-8v:
+    if: github.ref == 'refs/heads/diagnostic-8v-20261230' && github.run_attempt == 1
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      ### leland.cheung@gmail.com ###
-      - name: Pulse LC
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_LC }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_LC }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_LC }}
-        run: python main.py
-
-      ### zhou.yin@gmail.com ###
-      - name: Pulse YZ
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_YZ }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_YZ }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_YZ }}
-        run: python main.py
-
-      ### lelandandyin@gmail.com ###
-      - name: Pulse PR
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_PR }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_PR }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_LY }}
-        run: python main.py
-
-      ### 8VineyardSt@gmail.com ###
-      - name: Pulse 8V
-        continue-on-error: true
+      - name: One-shot 8V SMTP diagnostic
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER_8V }}
           GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_8V }}
           GV_GATEWAY: ${{ vars.GV_GATEWAY_8V }}
-        run: python main.py
-
-      ### family@8-v.org (Via Google Workspace Relay) ###
-      - name: Pulse FAM
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_HOME }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_HOME }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_FAM }}
-          SMTP_HOST: smtp-relay.gmail.com
-          ENVELOPE_SENDER: family@8-v.org
-        run: python main.py
-
-      ### SUPERVISED AUTO RESPONDER lelamariezhou@gmail.com ###
-      # - name: Trigger Autoresponder LZ (via LC)
-      #   continue-on-error: true
-      #   env:
-      #     GMAIL_USER: ${{ secrets.GMAIL_USER_LC }}
-      #     GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_LC }}
-      #     GV_GATEWAY: ${{ vars.GV_AUTORESPOND_LC_LZ }}
-      #   run: python main.py
-
-      ### SUPERVISED AUTO RESPONDER alexander.a.cheung@gmail.com ###
-      # - name: Trigger Autoresponder XC (via LC)
-      #   continue-on-error: true
-      #   env:
-      #     GMAIL_USER: ${{ secrets.GMAIL_USER_LC }}
-      #     GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_LC }}
-      #     GV_GATEWAY: ${{ vars.GV_AUTORESPOND_LC_XC }}
-      #   run: python main.py
-
-      ### lelamariezhou@8-v.org ###
-      - name: Pulse LZ
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_LZ }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_LZ_2 }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_LZ }}
-        run: python main.py
-
-      ### alexander.a.cheung@8-v.org ###
-      - name: Pulse XC
-        continue-on-error: true
-        env:
-          GMAIL_USER: ${{ secrets.GMAIL_USER_XC }}
-          GMAIL_PASSWORD: ${{ secrets.GMAIL_PASSWORD_XC_2 }}
-          GV_GATEWAY: ${{ vars.GV_GATEWAY_XC }}
-        run: python main.py
-
-      - name: Update keepalive log
         run: |
-          echo "Last multi-run: $(date)" > keepalive.log
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add keepalive.log
-          git commit -m "Auto-update keepalive log [skip ci]" || echo "No changes to commit"
-          git push
+          python -u - <<'PY'
+          import os, random, re, smtplib, time
+          from datetime import datetime
+          from email.mime.text import MIMEText
+
+          username = os.environ.get('GMAIL_USER')
+          password = os.environ.get('GMAIL_PASSWORD')
+          receiver = os.environ.get('GV_GATEWAY')
+          if receiver:
+              print('::add-mask::' + receiver)
+          if not all([username, password, receiver]):
+              raise SystemExit('FAIL stage=configuration missing_required_value')
+          if username.casefold() != '8vineyardst@gmail.com':
+              raise SystemExit('FAIL stage=configuration unexpected_username')
+          if not re.match(r'^16174688573(?:[^0-9]|$)', receiver):
+              raise SystemExit('FAIL stage=configuration unexpected_gateway_number')
+          print('OK stage=configuration account_and_gateway_number_match')
+          msgs = [
+              'Update: System is running smoothly.',
+              'Reminder: Keep active and stay connected.',
+              'Monthly check-in: Hello world!',
+              'Status: All systems go.'
+          ]
+          msg = MIMEText(f"{random.choice(msgs)} | Time: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+          msg['Subject'] = 'GV Maintenance'
+          msg['From'] = username
+          msg['To'] = receiver
+
+          server = None
+          stage = 'connect_tls'
+          started = time.monotonic()
+          accepted = False
+          def checkpoint(stage, code=None):
+              print(f"OK stage={stage} code={code if code is not None else 'n/a'} elapsed_ms={int((time.monotonic()-started)*1000)}")
+          def check_reply(reply, valid):
+              code, detail = reply
+              if code not in valid:
+                  raise smtplib.SMTPResponseException(code, detail)
+              return code
+          try:
+              server = smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=25)
+              checkpoint(stage)
+              stage = 'ehlo'
+              checkpoint(stage, check_reply(server.ehlo(), (250,)))
+              stage = 'login'
+              checkpoint(stage, check_reply(server.login(username, password), (235, 503)))
+              stage = 'mail_from'
+              checkpoint(stage, check_reply(server.mail(username), (250,)))
+              stage = 'rcpt_to'
+              checkpoint(stage, check_reply(server.rcpt(receiver), (250, 251)))
+              stage = 'data'
+              checkpoint(stage, check_reply(server.data(msg.as_string()), (250,)))
+              accepted = True
+              stage = 'quit'
+              checkpoint(stage, check_reply(server.quit(), (221,)))
+              print('RESULT smtp_data_accepted=true clean_quit=true')
+          except Exception as exc:
+              code = getattr(exc, 'smtp_code', None)
+              print(f"FAIL stage={stage} exception={type(exc).__name__} code={code if isinstance(code,int) else 'n/a'} elapsed_ms={int((time.monotonic()-started)*1000)}")
+              print(f'RESULT smtp_data_accepted={str(accepted).lower()} clean_quit=false')
+              raise SystemExit(1)
+          finally:
+              if server is not None:
+                  server.close()
+          PY
